@@ -1,0 +1,871 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tasker - Simple Todo App</title>
+</head>
+<body>
+    <main>
+        <header>
+            <h1>Tasker</h1>
+        </header>
+
+        <section>
+            <h2>Projects</h2>
+            <form id="projectForm">
+                <fieldset>
+                    <legend>Project Management</legend>
+                    <label for="newProjectInput">Project Name:</label>
+                    <input type="text" id="newProjectInput" name="newProject" required>
+                    <br>
+                    <label for="projectDescInput">Description:</label>
+                    <textarea id="projectDescInput" name="projectDesc" rows="3" style="width: 300px;"></textarea>
+                    <br>
+                    <label for="projectQuestionInput">What's the main user action this app needs to support?</label>
+                    <textarea id="projectQuestionInput" name="projectQuestion" rows="2" style="width: 300px;" required></textarea>
+                    <button type="button" id="suggestTasksBtn">✨ Suggest Tasks</button>
+                    <br>
+                    <button type="submit">Create Project</button>
+                </fieldset>
+            </form>
+            <fieldset>
+                <legend>Current Project</legend>
+                <label for="projectSelect">View Project:</label>
+                <select id="projectSelect">
+                    <option value="">All Projects</option>
+                </select>
+            </fieldset>
+            <fieldset>
+                <legend>Manage Projects</legend>
+                <ul id="projectList" style="list-style: none; padding: 0;"></ul>
+            </fieldset>
+            <div id="aiSuggestions" style="margin-top: 10px;"></div>
+        </section>
+
+        <section>
+            <h2>Tasks</h2>
+            <ul id="taskList"></ul>
+        </section>
+
+        <section>
+            <h2>Add New Task</h2>
+            <form id="addTaskForm">
+                <fieldset>
+                    <legend>Task Details</legend>
+                    <label for="taskProjectSelect">Project:</label>
+                    <select id="taskProjectSelect" required>
+                        <option value="">Select a project</option>
+                    </select>
+                    <br>
+                    <label for="taskInput">Task:</label>
+                    <input type="text" id="taskInput" name="task" required>
+                    <br>
+                    <label for="acceptanceCriteriaInput">Acceptance Criteria:</label>
+                    <textarea id="acceptanceCriteriaInput" name="acceptanceCriteria" rows="3" style="width: 300px;" required></textarea>
+                    <br>
+                    <label>Dependencies:</label>
+                    <div id="selectedDependencies"></div>
+                    <select id="taskDependencies">
+                        <option value="">Add a dependency...</option>
+                    </select>
+                    <button type="button" id="addDependencyBtn">Add Dependency</button>
+                    <br>
+                    <button type="submit">Add Task</button>
+                </fieldset>
+            </form>
+        </section>
+    </main>
+
+    <script>
+        // Configuration
+        const API_URL = 'http://localhost:3000/api/suggest-tasks';
+
+        // Data storage
+        let tasks = [];
+        let projects = [];
+        let currentProjectId = ''; // Empty string means "All Projects"
+        let currentDependencies = []; // Track dependencies being added to new task
+        let suggestedTasksToAdd = []; // Temporarily store AI-suggested tasks before project creation
+
+        // DOM elements
+        const form = document.getElementById('addTaskForm');
+        const taskInput = document.getElementById('taskInput');
+        const acceptanceCriteriaInput = document.getElementById('acceptanceCriteriaInput');
+        const taskList = document.getElementById('taskList');
+        const projectForm = document.getElementById('projectForm');
+        const newProjectInput = document.getElementById('newProjectInput');
+        const projectDescInput = document.getElementById('projectDescInput');
+        const projectQuestionInput = document.getElementById('projectQuestionInput');
+        const suggestTasksBtn = document.getElementById('suggestTasksBtn');
+        const aiSuggestionsDiv = document.getElementById('aiSuggestions');
+        const projectSelect = document.getElementById('projectSelect');
+        const projectListUl = document.getElementById('projectList');
+        const taskProjectSelect = document.getElementById('taskProjectSelect');
+        const taskDependenciesSelect = document.getElementById('taskDependencies');
+        const selectedDependenciesDiv = document.getElementById('selectedDependencies');
+        const addDependencyBtn = document.getElementById('addDependencyBtn');
+
+        // Load data from localStorage on page load
+        function loadData() {
+            const savedTasks = localStorage.getItem('tasks');
+            if (savedTasks) {
+                tasks = JSON.parse(savedTasks);
+
+                // Migrate existing tasks without acceptance criteria
+                let needsSave = false;
+                tasks.forEach(task => {
+                    if (!task.acceptanceCriteria) {
+                        task.acceptanceCriteria = 'Task created before the implementation of acceptance criteria field.';
+                        needsSave = true;
+                    }
+                });
+                if (needsSave) {
+                    saveTasks();
+                }
+            }
+
+            const savedProjects = localStorage.getItem('projects');
+            if (savedProjects) {
+                projects = JSON.parse(savedProjects);
+            }
+
+            renderProjects();
+            renderProjectList();
+            renderTasks();
+        }
+
+        // Save tasks to localStorage
+        function saveTasks() {
+            localStorage.setItem('tasks', JSON.stringify(tasks));
+        }
+
+        // Save projects to localStorage
+        function saveProjects() {
+            localStorage.setItem('projects', JSON.stringify(projects));
+        }
+
+        // Add new project
+        function addProject(projectName, description = '', questionAnswer = '') {
+            const project = {
+                id: Date.now(),
+                name: projectName,
+                description: description,
+                questionAnswer: questionAnswer
+            };
+            projects.push(project);
+            saveProjects();
+            renderProjects();
+            renderProjectList();
+        }
+
+        // Delete project and all associated tasks
+        function deleteProject(projectId) {
+            const project = projects.find(p => p.id == projectId);
+            if (!project) return;
+
+            // Count associated tasks
+            const associatedTasks = tasks.filter(t => t.projectId == projectId);
+            const taskCount = associatedTasks.length;
+
+            // Show warning
+            const confirmMessage = taskCount > 0
+                ? `Are you sure you want to delete "${project.name}"?\n\nThis will also delete ${taskCount} associated task(s). This action cannot be undone.`
+                : `Are you sure you want to delete "${project.name}"?`;
+
+            if (!confirm(confirmMessage)) {
+                return;
+            }
+
+            // Delete all associated tasks
+            tasks = tasks.filter(t => t.projectId != projectId);
+            saveTasks();
+
+            // Delete the project
+            projects = projects.filter(p => p.id != projectId);
+            saveProjects();
+
+            // Reset current project view if deleted project was selected
+            if (currentProjectId == projectId) {
+                currentProjectId = '';
+            }
+
+            renderProjects();
+            renderProjectList();
+            renderTasks();
+        }
+
+        // Add new task
+        function addTask(taskText, projectId, dependencies = [], acceptanceCriteria = '') {
+            const task = {
+                id: Date.now(),
+                text: taskText,
+                projectId: projectId,
+                completed: false,
+                dependencies: dependencies,
+                acceptanceCriteria: acceptanceCriteria
+            };
+            tasks.push(task);
+            saveTasks();
+            renderProjectList();
+            renderTasks();
+        }
+
+        // Check if all dependencies are completed
+        function areDependenciesMet(task) {
+            if (!task.dependencies || task.dependencies.length === 0) {
+                return true;
+            }
+            return task.dependencies.every(depId => {
+                const depTask = getTask(depId);
+                return depTask && depTask.completed;
+            });
+        }
+
+        // Toggle task completion
+        function toggleTask(id) {
+            const task = tasks.find(t => t.id === id);
+            if (task) {
+                // If trying to complete (mark as done), check dependencies
+                if (!task.completed && !areDependenciesMet(task)) {
+                    alert('Cannot complete this task. Please complete its dependencies first.');
+                    return;
+                }
+                task.completed = !task.completed;
+                saveTasks();
+                renderTasks();
+            }
+        }
+
+        // Delete task
+        function deleteTask(id) {
+            tasks = tasks.filter(t => t.id !== id);
+            saveTasks();
+            renderProjectList();
+            renderTasks();
+        }
+
+        // Edit task
+        function editTask(id, newText, newProjectId, newDependencies, newAcceptanceCriteria) {
+            const task = tasks.find(t => t.id === id);
+            if (task) {
+                task.text = newText;
+                if (newProjectId !== undefined) {
+                    task.projectId = newProjectId;
+                }
+                if (newDependencies !== undefined) {
+                    task.dependencies = newDependencies;
+                }
+                if (newAcceptanceCriteria !== undefined) {
+                    task.acceptanceCriteria = newAcceptanceCriteria;
+                }
+                saveTasks();
+                renderTasks();
+            }
+        }
+
+        // Start editing a task
+        function startEdit(id, currentText) {
+            const li = document.getElementById(`task-item-${id}`);
+            const label = document.getElementById(`label-${id}`);
+            const task = tasks.find(t => t.id === id);
+            let editDependencies = task.dependencies ? [...task.dependencies] : [];
+
+            // Create edit input
+            const editInput = document.createElement('input');
+            editInput.type = 'text';
+            editInput.value = currentText;
+            editInput.id = `edit-input-${id}`;
+
+            // Create project select dropdown
+            const projectSelectEdit = document.createElement('select');
+            projectSelectEdit.id = `project-select-${id}`;
+            projects.forEach(project => {
+                const option = document.createElement('option');
+                option.value = project.id;
+                option.textContent = project.name;
+                if (project.id == task.projectId) {
+                    option.selected = true;
+                }
+                projectSelectEdit.appendChild(option);
+            });
+
+            // Create acceptance criteria textarea
+            const criteriaLabel = document.createElement('label');
+            criteriaLabel.textContent = 'Acceptance Criteria: ';
+
+            const criteriaTextarea = document.createElement('textarea');
+            criteriaTextarea.id = `criteria-textarea-${id}`;
+            criteriaTextarea.value = task.acceptanceCriteria || '';
+            criteriaTextarea.rows = 3;
+            criteriaTextarea.style.width = '300px';
+            criteriaTextarea.required = true;
+
+            // Create dependencies section
+            const depsLabel = document.createElement('label');
+            depsLabel.textContent = 'Dependencies: ';
+
+            const depsChipsContainer = document.createElement('div');
+            depsChipsContainer.id = `deps-chips-${id}`;
+
+            const depsSelect = document.createElement('select');
+            depsSelect.id = `deps-select-${id}`;
+
+            const addDepBtn = document.createElement('button');
+            addDepBtn.textContent = 'Add Dependency';
+            addDepBtn.type = 'button';
+
+            // Function to update dependencies UI
+            const updateDepsUI = () => {
+                // Render chips
+                renderDependencyChips(editDependencies, depsChipsContainer, (depId) => {
+                    editDependencies = editDependencies.filter(d => d !== depId);
+                    updateDepsUI();
+                });
+
+                // Update dropdown (exclude current task and already selected)
+                depsSelect.innerHTML = '<option value="">Add a dependency...</option>';
+                tasks.filter(t => t.id !== id && !editDependencies.includes(t.id)).forEach(t => {
+                    const option = document.createElement('option');
+                    option.value = t.id;
+                    const projectName = getProjectName(t.projectId);
+                    option.textContent = `[${projectName}] ${t.text}`;
+                    depsSelect.appendChild(option);
+                });
+            };
+
+            // Add dependency handler
+            addDepBtn.addEventListener('click', () => {
+                const selectedId = parseInt(depsSelect.value);
+                if (selectedId && !editDependencies.includes(selectedId)) {
+                    editDependencies.push(selectedId);
+                    updateDepsUI();
+                    depsSelect.value = '';
+                }
+            });
+
+            // Initialize dependencies UI
+            updateDepsUI();
+
+            // Create save button
+            const saveBtn = document.createElement('button');
+            saveBtn.textContent = 'Save';
+            saveBtn.type = 'button';
+            saveBtn.addEventListener('click', () => {
+                const newText = editInput.value.trim();
+                const newProjectId = projectSelectEdit.value;
+                const newCriteria = criteriaTextarea.value.trim();
+                if (newText && newProjectId && newCriteria) {
+                    editTask(id, newText, newProjectId, editDependencies, newCriteria);
+                } else if (!newCriteria) {
+                    alert('Acceptance Criteria is required.');
+                }
+            });
+
+            // Create cancel button
+            const cancelBtn = document.createElement('button');
+            cancelBtn.textContent = 'Cancel';
+            cancelBtn.type = 'button';
+            cancelBtn.addEventListener('click', () => renderTasks());
+
+            // Replace label and buttons with edit interface
+            li.innerHTML = '';
+            const checkbox = document.createElement('input');
+            checkbox.type = 'checkbox';
+            checkbox.checked = task.completed;
+            checkbox.disabled = true;
+
+            li.appendChild(checkbox);
+            li.appendChild(projectSelectEdit);
+            li.appendChild(editInput);
+            li.appendChild(document.createElement('br'));
+            li.appendChild(criteriaLabel);
+            li.appendChild(criteriaTextarea);
+            li.appendChild(document.createElement('br'));
+            li.appendChild(depsLabel);
+            li.appendChild(depsChipsContainer);
+            li.appendChild(document.createElement('br'));
+            li.appendChild(depsSelect);
+            li.appendChild(addDepBtn);
+            li.appendChild(saveBtn);
+            li.appendChild(cancelBtn);
+
+            editInput.focus();
+        }
+
+        // Render project dropdowns
+        function renderProjects() {
+            // Clear and populate project select dropdown
+            projectSelect.innerHTML = '<option value="">All Projects</option>';
+            taskProjectSelect.innerHTML = '<option value="">Select a project</option>';
+
+            projects.forEach(project => {
+                const option1 = document.createElement('option');
+                option1.value = project.id;
+                option1.textContent = project.name;
+                projectSelect.appendChild(option1);
+
+                const option2 = document.createElement('option');
+                option2.value = project.id;
+                option2.textContent = project.name;
+                taskProjectSelect.appendChild(option2);
+            });
+
+            // Restore selected project
+            projectSelect.value = currentProjectId;
+        }
+
+        // Render list of all projects with delete buttons
+        function renderProjectList() {
+            projectListUl.innerHTML = '';
+
+            if (projects.length === 0) {
+                const emptyMessage = document.createElement('li');
+                emptyMessage.textContent = 'No projects yet.';
+                emptyMessage.style.color = '#999';
+                projectListUl.appendChild(emptyMessage);
+                return;
+            }
+
+            projects.forEach(project => {
+                const li = document.createElement('li');
+                li.style.cssText = 'margin: 8px 0; padding: 8px; background: #f5f5f5; border-radius: 4px; display: flex; justify-content: space-between; align-items: center;';
+
+                const nameSpan = document.createElement('span');
+                const taskCount = tasks.filter(t => t.projectId == project.id).length;
+                nameSpan.textContent = `${project.name} (${taskCount} task${taskCount !== 1 ? 's' : ''})`;
+                nameSpan.style.cssText = 'flex: 1;';
+
+                const deleteBtn = document.createElement('button');
+                deleteBtn.textContent = 'Delete';
+                deleteBtn.type = 'button';
+                deleteBtn.style.cssText = 'background: #d32f2f; color: white; border: none; padding: 4px 12px; border-radius: 3px; cursor: pointer;';
+                deleteBtn.addEventListener('click', () => deleteProject(project.id));
+
+                li.appendChild(nameSpan);
+                li.appendChild(deleteBtn);
+                projectListUl.appendChild(li);
+            });
+        }
+
+        // Render available tasks for dependencies
+        function renderDependenciesDropdown(excludeTaskId = null, excludeList = []) {
+            taskDependenciesSelect.innerHTML = '<option value="">Add a dependency...</option>';
+
+            tasks.filter(t => t.id !== excludeTaskId && !excludeList.includes(t.id)).forEach(task => {
+                const option = document.createElement('option');
+                option.value = task.id;
+                const projectName = getProjectName(task.projectId);
+                option.textContent = `[${projectName}] ${task.text}`;
+                taskDependenciesSelect.appendChild(option);
+            });
+        }
+
+        // Render selected dependencies as chips
+        function renderDependencyChips(dependencies, container, onRemove) {
+            container.innerHTML = '';
+
+            if (dependencies.length === 0) {
+                container.innerHTML = '<em style="color: #999;">None</em>';
+                return;
+            }
+
+            dependencies.forEach(depId => {
+                const depTask = getTask(depId);
+                if (!depTask) return;
+
+                const chip = document.createElement('span');
+                chip.style.cssText = 'display: inline-block; background: #e0e0e0; padding: 4px 8px; margin: 2px; border-radius: 3px;';
+
+                const projectName = getProjectName(depTask.projectId);
+                const text = document.createTextNode(`[${projectName}] ${depTask.text} `);
+                chip.appendChild(text);
+
+                const removeBtn = document.createElement('button');
+                removeBtn.textContent = '×';
+                removeBtn.type = 'button';
+                removeBtn.style.cssText = 'border: none; background: none; color: #666; cursor: pointer; font-size: 16px; padding: 0 2px;';
+                removeBtn.title = 'Remove dependency';
+                removeBtn.addEventListener('click', () => onRemove(depId));
+                chip.appendChild(removeBtn);
+
+                container.appendChild(chip);
+            });
+        }
+
+        // Get project name by ID
+        function getProjectName(projectId) {
+            const project = projects.find(p => p.id == projectId);
+            return project ? project.name : 'Unknown';
+        }
+
+        // Get task by ID
+        function getTask(taskId) {
+            return tasks.find(t => t.id == taskId);
+        }
+
+        // Get formatted dependency list
+        function getDependencyText(dependencies) {
+            if (!dependencies || dependencies.length === 0) {
+                return '';
+            }
+            const depNames = dependencies.map(depId => {
+                const depTask = getTask(depId);
+                return depTask ? depTask.text : 'Unknown';
+            });
+            return `Depends on: ${depNames.join(', ')}`;
+        }
+
+        // Render all tasks (filtered by current project)
+        function renderTasks() {
+            taskList.innerHTML = '';
+
+            // Filter tasks by current project
+            const filteredTasks = currentProjectId === ''
+                ? tasks
+                : tasks.filter(t => t.projectId == currentProjectId);
+
+            if (filteredTasks.length === 0) {
+                const emptyMessage = document.createElement('li');
+                emptyMessage.textContent = currentProjectId === ''
+                    ? 'No tasks yet. Add one below!'
+                    : 'No tasks in this project. Add one below!';
+                taskList.appendChild(emptyMessage);
+                return;
+            }
+
+            filteredTasks.forEach(task => {
+                const li = document.createElement('li');
+                li.id = `task-item-${task.id}`;
+
+                const checkbox = document.createElement('input');
+                checkbox.type = 'checkbox';
+                checkbox.checked = task.completed;
+                checkbox.id = `task-${task.id}`;
+                // Disable checkbox if dependencies aren't met and task isn't completed
+                if (!task.completed && !areDependenciesMet(task)) {
+                    checkbox.disabled = true;
+                    checkbox.title = 'Complete dependencies first';
+                }
+                checkbox.addEventListener('change', () => toggleTask(task.id));
+
+                const label = document.createElement('label');
+                label.htmlFor = `task-${task.id}`;
+                const projectName = getProjectName(task.projectId);
+                const taskDisplay = currentProjectId === ''
+                    ? `[${projectName}] ${task.text}`
+                    : task.text;
+                label.textContent = taskDisplay;
+                label.id = `label-${task.id}`;
+                if (task.completed) {
+                    label.innerHTML = `<del>${taskDisplay}</del>`;
+                }
+
+                // Add dependency info
+                const dependencyText = getDependencyText(task.dependencies);
+                let dependencyInfo = null;
+                if (dependencyText) {
+                    dependencyInfo = document.createElement('small');
+                    dependencyInfo.textContent = ` (${dependencyText})`;
+                    dependencyInfo.style.color = '#666';
+                }
+
+                // Add acceptance criteria info
+                const criteriaDiv = document.createElement('div');
+                criteriaDiv.style.cssText = 'margin-left: 25px; margin-top: 4px; font-size: 0.9em; color: #555;';
+                const criteriaLabel = document.createElement('strong');
+                criteriaLabel.textContent = 'Acceptance Criteria: ';
+                const criteriaText = document.createTextNode(task.acceptanceCriteria || 'None');
+                criteriaDiv.appendChild(criteriaLabel);
+                criteriaDiv.appendChild(criteriaText);
+
+                const editBtn = document.createElement('button');
+                editBtn.textContent = 'Edit';
+                editBtn.type = 'button';
+                editBtn.addEventListener('click', () => startEdit(task.id, task.text));
+
+                const deleteBtn = document.createElement('button');
+                deleteBtn.textContent = 'Delete';
+                deleteBtn.type = 'button';
+                deleteBtn.addEventListener('click', () => deleteTask(task.id));
+
+                li.appendChild(checkbox);
+                li.appendChild(label);
+                if (dependencyInfo) {
+                    li.appendChild(dependencyInfo);
+                }
+                li.appendChild(editBtn);
+                li.appendChild(deleteBtn);
+                li.appendChild(criteriaDiv);
+                taskList.appendChild(li);
+            });
+
+            // Update dependencies dropdown (exclude already selected dependencies)
+            renderDependenciesDropdown(null, currentDependencies);
+        }
+
+        // Call backend API to get task suggestions
+        async function getSuggestedTasks(projectName, projectDescription) {
+            try {
+                const response = await fetch(API_URL, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({
+                        projectName,
+                        projectDescription
+                    })
+                });
+
+                if (!response.ok) {
+                    throw new Error(`API Error: ${response.status}`);
+                }
+
+                const data = await response.json();
+                if (data.error) {
+                    throw new Error(data.error);
+                }
+                return data.response;
+            } catch (error) {
+                console.error('Error calling API:', error);
+                throw error;
+            }
+        }
+
+        // Parse AI response into task list with acceptance criteria
+        function parseTaskSuggestions(aiResponse) {
+            const lines = aiResponse.split('\n').map(line => line.trim()).filter(line => line);
+            const tasks = [];
+
+            let currentTask = null;
+
+            // Check if response uses TASK:/CRITERIA: format
+            const usesTASKFormat = lines.some(line => line.startsWith('TASK:'));
+
+            if (usesTASKFormat) {
+                // Parse TASK:/CRITERIA: format
+                lines.forEach(line => {
+                    if (line.startsWith('TASK:')) {
+                        // Save previous task if exists
+                        if (currentTask && currentTask.text && currentTask.criteria) {
+                            tasks.push(currentTask);
+                        }
+                        // Start new task
+                        currentTask = {
+                            text: line.replace(/^TASK:\s*/, '').trim(),
+                            criteria: ''
+                        };
+                    } else if (line.startsWith('CRITERIA:') && currentTask) {
+                        currentTask.criteria = line.replace(/^CRITERIA:\s*/, '').trim();
+                    }
+                });
+
+                // Don't forget the last task
+                if (currentTask && currentTask.text && currentTask.criteria) {
+                    tasks.push(currentTask);
+                }
+            } else {
+                // Fallback: Parse numbered list format
+                lines.forEach(line => {
+                    // Remove numbering like "1.", "1)", etc.
+                    const taskText = line.replace(/^\d+[\.\)]\s*/, '').trim();
+                    if (taskText) {
+                        tasks.push({
+                            text: taskText,
+                            criteria: 'Complete the task as described above.'
+                        });
+                    }
+                });
+            }
+
+            return tasks;
+        }
+
+        // Display AI suggestions with option to add them
+        function displaySuggestions(suggestions) {
+            aiSuggestionsDiv.innerHTML = '';
+
+            const title = document.createElement('h3');
+            title.textContent = '✨ AI-Suggested Tasks';
+            title.style.cssText = 'margin: 10px 0 5px 0;';
+            aiSuggestionsDiv.appendChild(title);
+
+            const info = document.createElement('p');
+            info.textContent = 'These tasks will be added when you create the project. Edit the text and acceptance criteria, or uncheck any you don\'t want.';
+            info.style.cssText = 'color: #666; font-size: 0.9em; margin: 5px 0;';
+            aiSuggestionsDiv.appendChild(info);
+
+            const list = document.createElement('ul');
+            list.style.cssText = 'list-style: none; padding: 0;';
+
+            suggestions.forEach((suggestion, index) => {
+                const li = document.createElement('li');
+                li.style.cssText = 'margin: 10px 0; padding: 12px; background: #f0f0f0; border-radius: 4px;';
+
+                const headerDiv = document.createElement('div');
+                headerDiv.style.cssText = 'display: flex; align-items: center; gap: 8px; margin-bottom: 8px;';
+
+                const checkbox = document.createElement('input');
+                checkbox.type = 'checkbox';
+                checkbox.checked = true;
+                checkbox.id = `suggest-${index}`;
+
+                const taskInput = document.createElement('input');
+                taskInput.type = 'text';
+                taskInput.value = suggestion.text;
+                taskInput.id = `suggest-task-${index}`;
+                taskInput.style.cssText = 'flex: 1; padding: 6px; border: 1px solid #ccc; border-radius: 3px; font-weight: bold;';
+
+                headerDiv.appendChild(checkbox);
+                headerDiv.appendChild(taskInput);
+
+                const criteriaLabel = document.createElement('label');
+                criteriaLabel.textContent = 'Acceptance Criteria:';
+                criteriaLabel.style.cssText = 'display: block; margin-left: 25px; margin-bottom: 4px; font-size: 0.9em; font-weight: bold;';
+
+                const criteriaTextarea = document.createElement('textarea');
+                criteriaTextarea.value = suggestion.criteria;
+                criteriaTextarea.id = `suggest-criteria-${index}`;
+                criteriaTextarea.rows = 2;
+                criteriaTextarea.style.cssText = 'width: calc(100% - 30px); margin-left: 25px; padding: 6px; border: 1px solid #ccc; border-radius: 3px; font-family: inherit; resize: vertical;';
+
+                li.appendChild(headerDiv);
+                li.appendChild(criteriaLabel);
+                li.appendChild(criteriaTextarea);
+                list.appendChild(li);
+            });
+
+            aiSuggestionsDiv.appendChild(list);
+
+            // Store reference to the list for later
+            aiSuggestionsDiv.dataset.hasSuggestions = 'true';
+        }
+
+        // Project form submission handler
+        projectForm.addEventListener('submit', (e) => {
+            e.preventDefault();
+            const projectName = newProjectInput.value.trim();
+            const projectDesc = projectDescInput.value.trim();
+            const projectQuestion = projectQuestionInput.value.trim();
+            if (projectName) {
+                // Create the project first
+                addProject(projectName, projectDesc, projectQuestion);
+                const newProjectId = projects[projects.length - 1].id; // Get the newly created project's ID
+
+                // Check if there are AI-suggested tasks to add
+                if (aiSuggestionsDiv.dataset.hasSuggestions === 'true') {
+                    const checkboxes = aiSuggestionsDiv.querySelectorAll('input[type="checkbox"]:checked');
+                    let addedCount = 0;
+                    checkboxes.forEach(cb => {
+                        // Get the index from checkbox id (suggest-0, suggest-1, etc.)
+                        const index = cb.id.replace('suggest-', '');
+                        const taskInput = document.getElementById(`suggest-task-${index}`);
+                        const criteriaTextarea = document.getElementById(`suggest-criteria-${index}`);
+
+                        const taskText = taskInput ? taskInput.value.trim() : '';
+                        const criteria = criteriaTextarea ? criteriaTextarea.value.trim() : '';
+
+                        if (taskText && criteria) {
+                            addTask(taskText, newProjectId, [], criteria);
+                            addedCount++;
+                        }
+                    });
+                    if (addedCount > 0) {
+                        alert(`Project created with ${addedCount} AI-suggested task(s)!`);
+                    }
+                }
+
+                // Clear form
+                newProjectInput.value = '';
+                projectDescInput.value = '';
+                projectQuestionInput.value = '';
+                aiSuggestionsDiv.innerHTML = '';
+                delete aiSuggestionsDiv.dataset.hasSuggestions;
+                newProjectInput.focus();
+            }
+        });
+
+        // Project selection change handler
+        projectSelect.addEventListener('change', (e) => {
+            currentProjectId = e.target.value;
+            renderTasks();
+        });
+
+        // Suggest tasks button handler
+        suggestTasksBtn.addEventListener('click', async () => {
+            const projectName = newProjectInput.value.trim();
+            const projectDesc = projectDescInput.value.trim();
+            const projectQuestion = projectQuestionInput.value.trim();
+
+            if (!projectName) {
+                alert('Please enter a project name first.');
+                return;
+            }
+
+            if (!projectDesc) {
+                alert('Please enter a project description to get AI suggestions.');
+                return;
+            }
+
+            if (!projectQuestion) {
+                alert('Please answer the question "What\'s the main user action this app needs to support?" before requesting task suggestions.');
+                return;
+            }
+
+            // Show loading state
+            suggestTasksBtn.disabled = true;
+            suggestTasksBtn.textContent = '⏳ Getting suggestions...';
+            aiSuggestionsDiv.innerHTML = '<p>Asking Claude for task suggestions...</p>';
+
+            try {
+                const aiResponse = await getSuggestedTasks(projectName, projectDesc);
+                const suggestions = parseTaskSuggestions(aiResponse);
+
+                displaySuggestions(suggestions);
+            } catch (error) {
+                aiSuggestionsDiv.innerHTML = `<p style="color: red;">Error: ${error.message}. Please try again.</p>`;
+            } finally {
+                suggestTasksBtn.disabled = false;
+                suggestTasksBtn.textContent = '✨ Suggest Tasks';
+            }
+        });
+
+        // Add dependency button handler
+        addDependencyBtn.addEventListener('click', () => {
+            const selectedId = parseInt(taskDependenciesSelect.value);
+            if (selectedId && !currentDependencies.includes(selectedId)) {
+                currentDependencies.push(selectedId);
+                renderDependencyChips(currentDependencies, selectedDependenciesDiv, (depId) => {
+                    currentDependencies = currentDependencies.filter(id => id !== depId);
+                    renderDependencyChips(currentDependencies, selectedDependenciesDiv, arguments.callee);
+                    renderDependenciesDropdown(null, currentDependencies);
+                });
+                renderDependenciesDropdown(null, currentDependencies);
+                taskDependenciesSelect.value = '';
+            }
+        });
+
+        // Task form submission handler
+        form.addEventListener('submit', (e) => {
+            e.preventDefault();
+            const taskText = taskInput.value.trim();
+            const projectId = taskProjectSelect.value;
+            const criteria = acceptanceCriteriaInput.value.trim();
+            if (taskText && projectId && criteria) {
+                addTask(taskText, projectId, currentDependencies, criteria);
+                taskInput.value = '';
+                acceptanceCriteriaInput.value = '';
+                currentDependencies = [];
+                renderDependencyChips(currentDependencies, selectedDependenciesDiv, () => {});
+                renderDependenciesDropdown(null, currentDependencies);
+                taskInput.focus();
+            }
+        });
+
+        // Initialize app
+        loadData();
+        renderDependencyChips(currentDependencies, selectedDependenciesDiv, () => {});
+    </script>
+</body>
+</html>
